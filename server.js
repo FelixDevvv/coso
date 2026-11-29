@@ -16,56 +16,7 @@ function genLevelId() {
 }
 
 function defaultLevels() {
-  return [
-    {
-      id: "GAL-001-SMW",
-      title: "Pradera Clásica 1-1",
-      description: "¡Un nivel tradicional de Super Mario World para calentar motores!",
-      style: "smw",
-      theme: "overworld",
-      tags: ["Tradicional", "Estándar"],
-      author: "GalaxyTeam",
-      date: "29/11/2026  10:00",
-      hearts: 15,
-      plays: 60,
-      clears: 42,
-      record_ms: 24500,
-      record_holder: "Mario",
-      data: { style: "smw", theme: "overworld", time: 300, tiles: [], enemies: [] },
-    },
-    {
-      id: "PUZ-78W-HD5",
-      title: "Up in the Corner Puzzle",
-      description: "Encuentra la llave escondida en la esquina usando el caparazón.",
-      style: "smb",
-      theme: "underground",
-      tags: ["Puzle", "---"],
-      author: "STEVOOOOOO",
-      date: "28/11/2026  18:30",
-      hearts: 4,
-      plays: 63,
-      clears: 15,
-      record_ms: 59499,
-      record_holder: "ruankzz",
-      data: { style: "smb", theme: "underground", time: 300, tiles: [], enemies: [] },
-    },
-    {
-      id: "3DS-W22-MB3",
-      title: "3DS W2-2",
-      description: "Salta entre plataformas flotantes en el cielo de SMB3.",
-      style: "smb3",
-      theme: "sky",
-      tags: ["Tradicional", "---"],
-      author: "vivirexti#",
-      date: "27/11/2026  22:44",
-      hearts: 13,
-      plays: 62,
-      clears: 28,
-      record_ms: 41200,
-      record_holder: "Luigi",
-      data: { style: "smb3", theme: "sky", time: 300, tiles: [], enemies: [] },
-    },
-  ];
+  return [];
 }
 
 function loadLevels() {

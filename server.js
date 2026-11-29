@@ -1,13 +1,74 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.SERVER_PORT || process.env.PORT || 8080;
 const MAX_PLAYERS = 4;
 const LEVELS_FILE = path.join(__dirname, "levels.json");
+const USERS_FILE = path.join(__dirname, "users.json");
 
 const rooms = new Map();
+const pendingCodes = new Map();
+
+function loadUsers() {
+  try {
+    if (fs.existsSync(USERS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(USERS_FILE, "utf8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+
+function saveUsers(list) {
+  try {
+    fs.writeFileSync(USERS_FILE, JSON.stringify(list), "utf8");
+  } catch {}
+}
+
+let usersDb = loadUsers();
+
+function hashPassword(pw, salt) {
+  const s = salt || crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(pw), s, 32).toString("hex");
+  return `${s}:${hash}`;
+}
+
+function verifyPassword(pw, stored) {
+  const parts = String(stored || "").split(":");
+  if (parts.length !== 2) return false;
+  const h = crypto.scryptSync(String(pw), parts[0], 32).toString("hex");
+  return h === parts[1];
+}
+
+async function sendGmailCode(toEmail, code, mode) {
+  const gUser = process.env.GMAIL_USER || "";
+  const gPass = process.env.GMAIL_PASS || "";
+  if (!gUser || !gPass) {
+    console.log(`[AUTH] Código para ${toEmail} (${mode}): ${code} (Configura GMAIL_USER y GMAIL_PASS en Render)`);
+    return { sent: false, reason: "missing_env" };
+  }
+  const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: { user: gUser, pass: gPass },
+  });
+  const subj = mode === "register" ? "Verifica tu cuenta de Galaxy Maker" : "Código de inicio de sesión - Galaxy Maker";
+  await transporter.sendMail({
+    from: `"Galaxy Maker" <${gUser}>`,
+    to: toEmail,
+    subject: subj,
+    html: `<div style="font-family:sans-serif;padding:20px;background:#1a2238;color:#fff;border-radius:12px;">
+      <h2 style="color:#f5c816;">Galaxy Maker</h2>
+      <p>Tu código de verificación es:</p>
+      <div style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#f5c816;padding:12px 0;">${code}</div>
+      <p style="font-size:12px;color:#bbb;">Expira en 10 minutos.</p>
+    </div>`,
+  });
+  return { sent: true };
+}
 
 function genLevelId() {
   const chars = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -82,6 +143,66 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("OK");
     return;
+  }
+
+  if (u.pathname === "/auth/register" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    const username = String(body.username || "").trim().slice(0, 20);
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    if (username.length < 3 || !email.endsWith("@gmail.com") || password.length < 4) {
+      return sendHttpJson(res, 400, { ok: false, msg: "Usa un usuario (3+ letras), correo @gmail.com y contraseña (4+)." });
+    }
+    const existing = usersDb.find((x) => (x.email === email || x.username.toLowerCase() === username.toLowerCase()) && x.verified);
+    if (existing) {
+      return sendHttpJson(res, 409, { ok: false, msg: "Ese usuario o Gmail ya está registrado." });
+    }
+    usersDb = usersDb.filter((x) => x.email !== email);
+    usersDb.push({ username, email, passwordHash: hashPassword(password), verified: false });
+    saveUsers(usersDb);
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    pendingCodes.set(email, { code, expiresAt: Date.now() + 10 * 60 * 1000, mode: "register", username });
+    try {
+      await sendGmailCode(email, code, "register");
+    } catch (err) {
+      return sendHttpJson(res, 500, { ok: false, msg: "No se pudo enviar el correo a Gmail." });
+    }
+    return sendHttpJson(res, 200, { ok: true, needs_verify: true, email, username });
+  }
+
+  if (u.pathname === "/auth/login" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    const ident = String(body.username || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    const user = usersDb.find((x) => x.verified && (x.username.toLowerCase() === ident || x.email === ident));
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      return sendHttpJson(res, 401, { ok: false, msg: "Usuario o contraseña incorrectos." });
+    }
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    pendingCodes.set(user.email, { code, expiresAt: Date.now() + 10 * 60 * 1000, mode: "login", username: user.username });
+    try {
+      await sendGmailCode(user.email, code, "login");
+    } catch {
+      return sendHttpJson(res, 500, { ok: false, msg: "No se pudo enviar el código a tu Gmail." });
+    }
+    return sendHttpJson(res, 200, { ok: true, needs_verify: true, email: user.email, username: user.username });
+  }
+
+  if (u.pathname === "/auth/verify" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    const email = String(body.email || "").trim().toLowerCase();
+    const code = String(body.code || "").trim();
+    const entry = pendingCodes.get(email);
+    if (!entry || entry.code !== code || Date.now() > entry.expiresAt) {
+      return sendHttpJson(res, 400, { ok: false, msg: "Código inválido o expirado." });
+    }
+    pendingCodes.delete(email);
+    const user = usersDb.find((x) => x.email === email);
+    if (!user) return sendHttpJson(res, 404, { ok: false, msg: "Usuario no encontrado." });
+    user.verified = true;
+    saveUsers(usersDb);
+    const token = crypto.randomBytes(24).toString("hex");
+    return sendHttpJson(res, 200, { ok: true, username: user.username, email: user.email, token });
   }
 
   if (u.pathname === "/levels" && req.method === "GET") {

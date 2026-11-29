@@ -1,12 +1,13 @@
 {
   "name": "galaxy-maker-relay",
   "version": "1.0.0",
-  "description": "WebSocket relay server for Galaxy Maker online multiplayer",
+  "description": "WebSocket relay & online levels/auth server for Galaxy Maker",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
+    "nodemailer": "^6.9.16",
     "ws": "^8.18.0"
   }
 }

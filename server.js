@@ -45,7 +45,7 @@ function verifyPassword(pw, stored) {
 }
 
 async function sendGmailCode(toEmail, code, mode) {
-  const ejsService = process.env.EMAILJS_SERVICE_ID || "service_h33gmj1";
+  const ejsService = process.env.EMAILJS_SERVICE_ID || "service_kc4hfps";
   const ejsTemplate = process.env.EMAILJS_TEMPLATE_ID || "template_ree0crs";
   const ejsPublic = process.env.EMAILJS_PUBLIC_KEY || "oen4J-hJIggF0WLb1";
   const ejsPrivate = process.env.EMAILJS_PRIVATE_KEY || "3KW9scNDdhwvtROuEvxqs";

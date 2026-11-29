@@ -1,17 +1,225 @@
 const http = require("http");
+const fs = require("fs");
+const path = require("path");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.SERVER_PORT || process.env.PORT || 8080;
 const MAX_PLAYERS = 4;
+const LEVELS_FILE = path.join(__dirname, "levels.json");
 
 const rooms = new Map();
 
-const server = http.createServer((req, res) => {
-  if (req.url === "/health") {
+function genLevelId() {
+  const chars = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const part = () => Array.from({ length: 3 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+  return `${part()}-${part()}-${part()}`;
+}
+
+function defaultLevels() {
+  return [
+    {
+      id: "GAL-001-SMW",
+      title: "Pradera Clásica 1-1",
+      description: "¡Un nivel tradicional de Super Mario World para calentar motores!",
+      style: "smw",
+      theme: "overworld",
+      tags: ["Tradicional", "Estándar"],
+      author: "GalaxyTeam",
+      date: "29/11/2026  10:00",
+      hearts: 15,
+      plays: 60,
+      clears: 42,
+      record_ms: 24500,
+      record_holder: "Mario",
+      data: { style: "smw", theme: "overworld", time: 300, tiles: [], enemies: [] },
+    },
+    {
+      id: "PUZ-78W-HD5",
+      title: "Up in the Corner Puzzle",
+      description: "Encuentra la llave escondida en la esquina usando el caparazón.",
+      style: "smb",
+      theme: "underground",
+      tags: ["Puzle", "---"],
+      author: "STEVOOOOOO",
+      date: "28/11/2026  18:30",
+      hearts: 4,
+      plays: 63,
+      clears: 15,
+      record_ms: 59499,
+      record_holder: "ruankzz",
+      data: { style: "smb", theme: "underground", time: 300, tiles: [], enemies: [] },
+    },
+    {
+      id: "3DS-W22-MB3",
+      title: "3DS W2-2",
+      description: "Salta entre plataformas flotantes en el cielo de SMB3.",
+      style: "smb3",
+      theme: "sky",
+      tags: ["Tradicional", "---"],
+      author: "vivirexti#",
+      date: "27/11/2026  22:44",
+      hearts: 13,
+      plays: 62,
+      clears: 28,
+      record_ms: 41200,
+      record_holder: "Luigi",
+      data: { style: "smb3", theme: "sky", time: 300, tiles: [], enemies: [] },
+    },
+  ];
+}
+
+function loadLevels() {
+  try {
+    if (fs.existsSync(LEVELS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LEVELS_FILE, "utf8"));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  const seeded = defaultLevels();
+  saveLevels(seeded);
+  return seeded;
+}
+
+function saveLevels(list) {
+  try {
+    fs.writeFileSync(LEVELS_FILE, JSON.stringify(list), "utf8");
+  } catch {}
+}
+
+let worldLevels = loadLevels();
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+      if (raw.length > 2 * 1024 * 1024) req.destroy();
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(raw || "{}"));
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+function sendHttpJson(res, status, obj) {
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  });
+  res.end(JSON.stringify(obj));
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+    });
+    res.end();
+    return;
+  }
+
+  const u = new URL(req.url, `http://localhost:${PORT}`);
+  if (u.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("OK");
     return;
   }
+
+  if (u.pathname === "/levels" && req.method === "GET") {
+    const tab = (u.searchParams.get("tab") || "prometedores").toLowerCase();
+    const q = (u.searchParams.get("q") || "").trim().toLowerCase();
+    const style = (u.searchParams.get("style") || "").trim().toLowerCase();
+    const page = Math.max(1, parseInt(u.searchParams.get("page") || "1", 10) || 1);
+    const pageSize = 10;
+
+    let list = worldLevels.slice();
+    if (q) {
+      list = list.filter(
+        (lv) =>
+          lv.title.toLowerCase().includes(q) ||
+          lv.id.toLowerCase().includes(q) ||
+          lv.author.toLowerCase().includes(q)
+      );
+    }
+    if (style) {
+      list = list.filter((lv) => lv.style.toLowerCase() === style);
+    }
+    if (tab === "populares") {
+      list.sort((a, b) => (b.hearts || 0) - (a.hearts || 0));
+    } else if (tab === "novedades") {
+      list.reverse();
+    } else if (tab === "prometedores") {
+      list.sort((a, b) => (b.plays || 0) - (a.plays || 0));
+    }
+
+    const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+    const slice = list.slice((page - 1) * pageSize, page * pageSize);
+    sendHttpJson(res, 200, { ok: true, page, totalPages, levels: slice });
+    return;
+  }
+
+  if (u.pathname === "/levels" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    const title = String(body.title || "Nivel sin título").slice(0, 36);
+    const lv = {
+      id: genLevelId(),
+      title,
+      description: String(body.description || "").slice(0, 140),
+      style: String(body.style || "smw"),
+      theme: String(body.theme || "overworld"),
+      tags: Array.isArray(body.tags) && body.tags.length ? body.tags.slice(0, 2) : ["Tradicional", "---"],
+      author: String(body.author || "Jugador").slice(0, 20),
+      date: new Date().toLocaleDateString("es-ES") + "  " + new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }),
+      hearts: 0,
+      plays: 0,
+      clears: 0,
+      record_ms: 0,
+      record_holder: "",
+      data: body.data || {},
+    };
+    worldLevels.push(lv);
+    saveLevels(worldLevels);
+    sendHttpJson(res, 201, { ok: true, level: lv });
+    return;
+  }
+
+  const likeMatch = u.pathname.match(/^\/levels\/([^/]+)\/like$/);
+  if (likeMatch && req.method === "POST") {
+    const lv = worldLevels.find((x) => x.id === likeMatch[1]);
+    if (!lv) return sendHttpJson(res, 404, { ok: false });
+    lv.hearts = (lv.hearts || 0) + 1;
+    saveLevels(worldLevels);
+    sendHttpJson(res, 200, { ok: true, hearts: lv.hearts });
+    return;
+  }
+
+  const playMatch = u.pathname.match(/^\/levels\/([^/]+)\/play$/);
+  if (playMatch && req.method === "POST") {
+    const body = await readJsonBody(req);
+    const lv = worldLevels.find((x) => x.id === playMatch[1]);
+    if (!lv) return sendHttpJson(res, 404, { ok: false });
+    lv.plays = (lv.plays || 0) + 1;
+    if (body.cleared) {
+      lv.clears = (lv.clears || 0) + 1;
+      const ms = parseInt(body.time_ms || "0", 10) || 0;
+      if (ms > 0 && (!lv.record_ms || ms < lv.record_ms)) {
+        lv.record_ms = ms;
+        lv.record_holder = String(body.player || "Jugador").slice(0, 20);
+      }
+    }
+    saveLevels(worldLevels);
+    sendHttpJson(res, 200, { ok: true, level: lv });
+    return;
+  }
+
   res.writeHead(200, { "Content-Type": "text/plain" });
   res.end("Galaxy Maker Relay Server");
 });

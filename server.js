@@ -45,10 +45,41 @@ function verifyPassword(pw, stored) {
 }
 
 async function sendGmailCode(toEmail, code, mode) {
+  const ejsService = process.env.EMAILJS_SERVICE_ID || "service_h33gmj1";
+  const ejsTemplate = process.env.EMAILJS_TEMPLATE_ID || "template_ree0crs";
+  const ejsPublic = process.env.EMAILJS_PUBLIC_KEY || "oen4J-hJIggF0WLb1";
+  const ejsPrivate = process.env.EMAILJS_PRIVATE_KEY || "3KW9scNDdhwvtROuEvxqs";
+  if (ejsTemplate && ejsPublic) {
+    const body = {
+      service_id: ejsService,
+      template_id: ejsTemplate,
+      user_id: ejsPublic,
+      template_params: {
+        to_email: toEmail,
+        email: toEmail,
+        code: code,
+        mode: mode === "register" ? "registro" : "inicio de sesión",
+        from_email: "contacto@vishubi.qzz.io",
+      },
+    };
+    if (ejsPrivate) body.accessToken = ejsPrivate;
+    const resp = await fetch("https://api.emailjs.com/api/v1.0/email/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      const errTxt = await resp.text();
+      console.error("[EMAILJS ERR]", resp.status, errTxt);
+      throw new Error("EmailJS error: " + resp.status);
+    }
+    return { sent: true };
+  }
+
   const gUser = process.env.GMAIL_USER || "";
   const gPass = process.env.GMAIL_PASS || "";
   if (!gUser || !gPass) {
-    console.log(`[AUTH] Código para ${toEmail} (${mode}): ${code} (Configura GMAIL_USER y GMAIL_PASS en Render)`);
+    console.log(`[AUTH] Código para ${toEmail} (${mode}): ${code}`);
     return { sent: false, reason: "missing_env" };
   }
   const transporter = nodemailer.createTransport({

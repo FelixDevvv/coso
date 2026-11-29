@@ -134,6 +134,7 @@ const server = http.createServer(async (req, res) => {
       clears: 0,
       record_ms: 0,
       record_holder: "",
+      thumbnail_b64: String(body.thumbnail_b64 || (body.data && body.data.thumbnail_b64) || ""),
       data: body.data || {},
     };
     worldLevels.push(lv);
@@ -149,6 +150,16 @@ const server = http.createServer(async (req, res) => {
     lv.hearts = (lv.hearts || 0) + 1;
     saveLevels(worldLevels);
     sendHttpJson(res, 200, { ok: true, hearts: lv.hearts });
+    return;
+  }
+
+  const dislikeMatch = u.pathname.match(/^\/levels\/([^/]+)\/dislike$/);
+  if (dislikeMatch && req.method === "POST") {
+    const lv = worldLevels.find((x) => x.id === dislikeMatch[1]);
+    if (!lv) return sendHttpJson(res, 404, { ok: false });
+    lv.dislikes = (lv.dislikes || 0) + 1;
+    saveLevels(worldLevels);
+    sendHttpJson(res, 200, { ok: true, dislikes: lv.dislikes });
     return;
   }
 

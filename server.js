@@ -7,11 +7,64 @@ const { WebSocketServer } = require("ws");
 
 const PORT = process.env.SERVER_PORT || process.env.PORT || 8080;
 const MAX_PLAYERS = 4;
-const LEVELS_FILE = path.join(__dirname, "levels.json");
-const USERS_FILE = path.join(__dirname, "users.json");
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+const LEVELS_FILE = path.join(DATA_DIR, "levels.json");
+const USERS_FILE = path.join(DATA_DIR, "users.json");
+const FIREBASE_DB_URL = (process.env.FIREBASE_DB_URL || "").replace(/\/+$/, "");
+const UPSTASH_URL = (process.env.UPSTASH_REDIS_REST_URL || "").replace(/\/+$/, "");
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || "";
 
 const rooms = new Map();
 const pendingCodes = new Map();
+
+async function cloudGet(key) {
+  try {
+    if (FIREBASE_DB_URL) {
+      const r = await fetch(`${FIREBASE_DB_URL}/${key}.json`);
+      if (r.ok) {
+        const d = await r.json();
+        return Array.isArray(d) ? d : null;
+      }
+    } else if (UPSTASH_URL && UPSTASH_TOKEN) {
+      const r = await fetch(`${UPSTASH_URL}/get/${key}`, {
+        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && typeof d.result === "string") {
+          const parsed = JSON.parse(d.result);
+          return Array.isArray(parsed) ? parsed : null;
+        }
+      }
+    }
+  } catch (e) {
+    console.error("[CLOUD GET ERR]", key, e.message);
+  }
+  return null;
+}
+
+async function cloudSet(key, val) {
+  try {
+    if (FIREBASE_DB_URL) {
+      await fetch(`${FIREBASE_DB_URL}/${key}.json`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(val),
+      });
+    } else if (UPSTASH_URL && UPSTASH_TOKEN) {
+      await fetch(`${UPSTASH_URL}/set/${key}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${UPSTASH_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(JSON.stringify(val)),
+      });
+    }
+  } catch (e) {
+    console.error("[CLOUD SET ERR]", key, e.message);
+  }
+}
 
 function loadUsers() {
   try {
@@ -27,6 +80,7 @@ function saveUsers(list) {
   try {
     fs.writeFileSync(USERS_FILE, JSON.stringify(list), "utf8");
   } catch {}
+  cloudSet("users", list);
 }
 
 let usersDb = loadUsers();
@@ -45,7 +99,7 @@ function verifyPassword(pw, stored) {
 }
 
 async function sendGmailCode(toEmail, code, mode) {
-  const ejsService = process.env.EMAILJS_SERVICE_ID || "service_kc4hfps";
+  const ejsService = process.env.EMAILJS_SERVICE_ID || "service_h33gmj1";
   const ejsTemplate = process.env.EMAILJS_TEMPLATE_ID || "template_ree0crs";
   const ejsPublic = process.env.EMAILJS_PUBLIC_KEY || "oen4J-hJIggF0WLb1";
   const ejsPrivate = process.env.EMAILJS_PRIVATE_KEY || "3KW9scNDdhwvtROuEvxqs";
@@ -127,9 +181,29 @@ function saveLevels(list) {
   try {
     fs.writeFileSync(LEVELS_FILE, JSON.stringify(list), "utf8");
   } catch {}
+  cloudSet("levels", list);
 }
 
 let worldLevels = loadLevels();
+
+(async () => {
+  const cLevels = await cloudGet("levels");
+  if (cLevels) {
+    worldLevels = cLevels;
+    try {
+      fs.writeFileSync(LEVELS_FILE, JSON.stringify(worldLevels), "utf8");
+    } catch {}
+    console.log(`[CLOUD] Loaded ${worldLevels.length} levels`);
+  }
+  const cUsers = await cloudGet("users");
+  if (cUsers) {
+    usersDb = cUsers;
+    try {
+      fs.writeFileSync(USERS_FILE, JSON.stringify(usersDb), "utf8");
+    } catch {}
+    console.log(`[CLOUD] Loaded ${usersDb.length} users`);
+  }
+})();
 
 function readJsonBody(req) {
   return new Promise((resolve) => {
@@ -331,6 +405,22 @@ const server = http.createServer(async (req, res) => {
     }
     saveLevels(worldLevels);
     sendHttpJson(res, 200, { ok: true, level: lv });
+    return;
+  }
+
+  const delMatch = u.pathname.match(/^\/levels\/([^/]+)(?:\/delete)?$/);
+  if (delMatch && (req.method === "DELETE" || (req.method === "POST" && u.pathname.endsWith("/delete")))) {
+    const body = await readJsonBody(req);
+    const idx = worldLevels.findIndex((x) => x.id === delMatch[1]);
+    if (idx === -1) return sendHttpJson(res, 404, { ok: false, msg: "Nivel no encontrado" });
+    const reqAuthor = String(body.author || "").trim().toLowerCase();
+    const lvAuthor = String(worldLevels[idx].author || "").trim().toLowerCase();
+    if (reqAuthor && lvAuthor && reqAuthor !== lvAuthor) {
+      return sendHttpJson(res, 403, { ok: false, msg: "Solo el autor puede borrar este nivel" });
+    }
+    const [removed] = worldLevels.splice(idx, 1);
+    saveLevels(worldLevels);
+    sendHttpJson(res, 200, { ok: true, deleted: removed.id });
     return;
   }
 
